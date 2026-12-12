@@ -64,6 +64,20 @@ func (s *service) UploadFile(params UploadParams) (*database.Resource, error) {
 	}
 	hash := fmt.Sprintf("%x", hasher.Sum(nil))
 
+	// Validate the destination folder before touching anything.
+	if params.ParentID != nil {
+		parent, err := s.repo.GetResourceByID(s.db, *params.ParentID)
+		if err != nil {
+			return nil, errors.New("parent folder not found")
+		}
+		if parent.Type != database.Folder {
+			return nil, errors.New("can only upload files into a folder")
+		}
+		if parent.OwnerID != params.OwnerID {
+			return nil, errors.New("access denied to the parent folder")
+		}
+	}
+
 	// Begin a database transaction for atomic operations
 	tx := s.db.Begin()
 	if tx.Error != nil {
@@ -117,11 +131,12 @@ func (s *service) UploadFile(params UploadParams) (*database.Resource, error) {
 
 		// Create the physical file record in the database.
 		newPF := &database.PhysicalFile{
-			FileHash:       hash,
-			FilePath:       filePath,
-			SizeBytes:      params.Upload.Size,
-			MimeType:       params.Upload.ContentType,
-			ReferenceCount: 1,
+			FileHash:         hash,
+			FilePath:         filePath,
+			SizeBytes:        params.Upload.Size,
+			MimeType:         params.Upload.ContentType,
+			ReferenceCount:   1,
+			AttributedUserID: &params.OwnerID,
 		}
 		if err := s.repo.CreatePhysicalFile(tx, newPF); err != nil {
 			// If DB write fails, try to clean up the orphaned file on disk.
@@ -217,14 +232,30 @@ func (s *service) DeleteFile(resourceID uint, userID uint) error {
 		return fmt.Errorf("failed to check physical file status: %w", err)
 	}
 
-	if pf != nil && pf.ReferenceCount <= 0 {
-		// Delete the physical file record from the database.
-		if err := s.repo.DeletePhysicalFile(tx, physicalFileID); err != nil {
-			return fmt.Errorf("failed to delete physical file record: %w", err)
+	// 6. Release storage quota. Logical bytes always come off the deleter's
+	// counter. Physical bytes come off the attributed user's counter (the
+	// first uploader) and only when this delete frees the underlying file, so
+	// the counters stay symmetric with upload and can never go negative from
+	// shared deletes. A missing physical record means inconsistent data with
+	// no known size to release.
+	if pf != nil {
+		if err := s.userRepo.DecrementStorageUsed(tx, userID, pf.SizeBytes); err != nil {
+			return fmt.Errorf("failed to update user storage: %w", err)
 		}
-		// Delete the actual file from the disk.
-		if err := os.Remove(pf.FilePath); err != nil {
-			// Log this error but don't fail the transaction, as the DB state is consistent.
+		if pf.ReferenceCount <= 0 {
+			if pf.AttributedUserID != nil {
+				if err := s.userRepo.DecrementDedupStorageUsed(tx, *pf.AttributedUserID, pf.SizeBytes); err != nil {
+					return fmt.Errorf("failed to update user storage: %w", err)
+				}
+			}
+			// Delete the physical file record from the database.
+			if err := s.repo.DeletePhysicalFile(tx, physicalFileID); err != nil {
+				return fmt.Errorf("failed to delete physical file record: %w", err)
+			}
+			// Delete the actual file from the disk.
+			if err := os.Remove(pf.FilePath); err != nil {
+				// Log this error but don't fail the transaction, as the DB state is consistent.
+			}
 		}
 	}
 
@@ -265,9 +296,20 @@ func (s *service) MoveFile(resourceID uint, userID uint, newParentID *uint) (*da
 		return nil, errors.New("unauthorized: only the owner can move this file")
 	}
 
-	// Optional: Check if the new parent folder exists and if the user has write access to it.
-	// For simplicity, we are skipping that here, but in a real system, you would add that check.
-	// if newParentID != nil { ... check permissions on newParentID ... }
+	// Validate the destination folder: it must exist, be a folder, and
+	// belong to the user. A nil parent means moving to the root.
+	if newParentID != nil {
+		newParent, err := s.repo.GetResourceByID(s.db, *newParentID)
+		if err != nil {
+			return nil, errors.New("destination folder not found")
+		}
+		if newParent.Type != database.Folder {
+			return nil, errors.New("can only move files into a folder")
+		}
+		if newParent.OwnerID != userID {
+			return nil, errors.New("access denied to the destination folder")
+		}
+	}
 
 	resource.ParentID = newParentID
 	if err := s.repo.UpdateResource(s.db, resource); err != nil {
@@ -288,7 +330,7 @@ func (s *service) GetFileByID(resourceID uint, userID uint) (*FileDownload, erro
 	}
 
 	// 2. Authorize the user. Check if they have direct or inherited access.
-	_, err = s.permissionRepo.FindPermission(userID, resourceID)
+	_, err = s.permissionRepo.FindPermission(resourceID, userID)
 
 	if err != nil {
 		// If the error is 'record not found', it means no permission exists. Deny access.

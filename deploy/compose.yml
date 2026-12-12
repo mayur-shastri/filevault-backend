@@ -1,6 +1,9 @@
 # FileVault production stack. Versioned reference; the live copy runs at
 # /opt/filevault/compose.yml on the VPS with a server-side .env (see
 # .env.example). Images are published by each repo's deploy workflow.
+#
+# The VPS is shared: a separate edge proxy owns ports 80/443 and terminates
+# TLS for all apps, so this stack only binds its web service to localhost.
 services:
   db:
     image: postgres:16-alpine
@@ -13,12 +16,18 @@ services:
       - pgdata:/var/lib/postgresql/data
     networks:
       - app
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   api:
     image: ghcr.io/mayur-shastri/filevault-backend:main
     restart: unless-stopped
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?sslmode=disable
       JWT_SECRET_KEY: ${JWT_SECRET_KEY}
@@ -35,8 +44,7 @@ services:
     depends_on:
       - api
     ports:
-      - "80:80"
-      - "443:443"
+      - "127.0.0.1:8081:80"
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS}
     volumes:

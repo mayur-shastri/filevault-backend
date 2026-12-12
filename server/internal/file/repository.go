@@ -57,19 +57,10 @@ func (r *repository) CreatePermission(db *gorm.DB, permission *database.Permissi
 	return db.Create(permission).Error
 }
 
-// GetResourceByID fetches a resource by its primary key.
-// func (r *repository) GetResourceByID(db *gorm.DB, id uint) (*database.Resource, error) {
-// 	var resource database.Resource
-// 	if err := db.First(&resource, id).Error; err != nil {
-// 		return nil, err
-// 	}
-// 	return &resource, nil
-// }
-
 func (r *repository) GetResourceByID(db *gorm.DB, id uint) (*database.Resource, error) {
 	var resource database.Resource
 	// Use Preload to automatically fetch the related PhysicalFile data
-	if err := db.Preload("PhysicalFile").Preload("User").First(&resource, id).Error; err != nil {
+	if err := db.Preload("PhysicalFile").Preload("User").Preload("Tags").Preload("Permissions.User").Preload("Parent.User").First(&resource, id).Error; err != nil {
 		return nil, err
 	}
 	return &resource, nil
@@ -100,6 +91,9 @@ func (r *repository) DeletePhysicalFile(db *gorm.DB, id uint) error {
 }
 
 // UpdateResource saves changes to a resource record (for rename and move).
+// Associations are omitted: callers pass structs with preloaded relations,
+// and a plain Save would write those back (e.g. resurrecting a cleared
+// ParentID from the preloaded Parent).
 func (r *repository) UpdateResource(db *gorm.DB, resource *database.Resource) error {
-	return db.Save(resource).Error
+	return db.Omit("User", "PhysicalFile", "Parent", "Children", "Tags", "Permissions").Save(resource).Error
 }

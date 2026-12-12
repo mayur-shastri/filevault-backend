@@ -39,6 +39,11 @@ func (r *repository) FindResourceByTokenAndUserAccess(ctx context.Context, token
 	if err := r.db.WithContext(ctx).
 		Preload("User").
 		Preload("PhysicalFile").
+		Preload("Tags").
+		Preload("Permissions.User").
+		Preload("Children").
+		Preload("Children.User").
+		Preload("Children.PhysicalFile").
 		Where("share_token = ? AND type = ?", token, expectedType).
 		First(&resource).Error; err != nil {
 

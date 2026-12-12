@@ -33,10 +33,19 @@ const defaultPort = "4007"
 
 func createRateLimiter() func(http.Handler) http.Handler {
 	// 10 req/s with burst headroom for GraphQL pages that fire several
-	// queries at once. tollbooth keys by X-Forwarded-For first, so each
-	// client behind the reverse proxy gets its own bucket.
-	lmt := tollbooth.NewLimiter(10, &limiter.ExpirableOptions{DefaultExpirationTTL: time.Hour})
-	lmt.SetBurst(20)
+	// queries at once.
+	return newRateLimiter(10, 20, 1)
+}
+
+// newRateLimiter builds the HTTP rate limiter. The X-Forwarded-For index is
+// counted from behind: production sits behind two proxies (edge, then the
+// app's own Caddy), so index 1 selects the real client IP while a lone
+// entry safely clamps to itself. tollbooth already keys by X-Forwarded-For
+// first, so each client gets its own bucket.
+func newRateLimiter(max float64, burst int, xffIndexFromBehind int) func(http.Handler) http.Handler {
+	lmt := tollbooth.NewLimiter(max, &limiter.ExpirableOptions{DefaultExpirationTTL: time.Hour})
+	lmt.SetBurst(burst)
+	lmt.SetForwardedForIndexFromBehind(xffIndexFromBehind)
 
 	lmt.SetMessage("You have reached the maximum request limit.")
 	lmt.SetStatusCode(http.StatusTooManyRequests)
@@ -85,13 +94,13 @@ func main() {
 	fileRepo := file.NewRepository(db)
 	permissionRepo := permission.NewRepository(db)
 	foldersRepo := folders.NewRepository(db)
-	foldersService := folders.NewService(foldersRepo)
-	permissionService := permission.NewService(permissionRepo, foldersRepo, userRepo)
 	fileService := file.NewService(fileRepo, userRepo, db, storagePath, permissionRepo)
+	foldersService := folders.NewService(foldersRepo, permissionRepo, fileService)
+	permissionService := permission.NewService(permissionRepo, foldersRepo, userRepo)
 	shareRepo := share.NewRepository(db)
 	shareService := share.NewService(shareRepo, foldersRepo, fileRepo, db)
 	tagRepo := tag.NewTagRepository(db)
-	tagService := tag.NewTagService(tagRepo)
+	tagService := tag.NewTagService(tagRepo, permissionRepo)
 	searchRepo := search.NewSearchRepository(db)
 	searchService := search.NewSearchService(searchRepo)
 	// 4. Inject Dependencies into the Resolver

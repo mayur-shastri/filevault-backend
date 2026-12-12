@@ -24,122 +24,157 @@ import (
 )
 
 func toGqlResource(dbRes *database.Resource) (model.Resource, error) {
+	return convertResource(dbRes, 0)
+}
+
+// convertResource maps a database resource to its GraphQL shape.
+//
+// Associations (tags, permissions, parent) are only preloaded one level deep
+// by the repositories, so nested levels (depth > 0) get minimal scalar fields
+// with empty (never nil) lists. Non-null schema fields (tags, children,
+// storage) are always initialized so selecting them can never null out a query.
+func convertResource(dbRes *database.Resource, depth int) (model.Resource, error) {
 	if dbRes == nil {
 		return nil, errors.New("cannot convert nil resource")
 	}
 
-	owner := &model.User{
-		ID:                       fmt.Sprint(dbRes.User.ID),
-		Username:                 dbRes.User.Username,
-		Email:                    dbRes.User.Email,
-		StorageUsed:              dbRes.User.StorageUsed,
-		DeduplicationStorageUsed: dbRes.User.DeduplicationStorageUsed,
-	}
+	owner := gqlUser(dbRes.User)
 
-	shareToken := ""
-	if dbRes.ShareToken != nil {
-		shareToken = *dbRes.ShareToken
+	shareToken := derefString(dbRes.ShareToken)
+
+	tags := []*model.Tag{}
+	permissions := []*model.Permission{}
+	children := []model.Resource{}
+	var parent *model.Folder
+
+	if depth == 0 {
+		for _, t := range dbRes.Tags {
+			if t == nil {
+				continue
+			}
+			tags = append(tags, &model.Tag{
+				ID:        fmt.Sprint(t.ID),
+				Name:      t.Name,
+				CreatedAt: t.CreatedAt.String(),
+				UpdatedAt: t.UpdatedAt.String(),
+			})
+		}
+		for i := range dbRes.Permissions {
+			p := &dbRes.Permissions[i]
+			permissions = append(permissions, &model.Permission{
+				User: gqlUser(p.User),
+				Role: model.Role(p.Role),
+			})
+		}
+		if dbRes.Parent != nil {
+			parent = &model.Folder{
+				ID:         fmt.Sprint(dbRes.Parent.ID),
+				Name:       dbRes.Parent.Name,
+				IsPublic:   dbRes.Parent.IsPublic,
+				Owner:      gqlUser(dbRes.Parent.User),
+				CreatedAt:  dbRes.Parent.CreatedAt.String(),
+				UpdatedAt:  dbRes.Parent.UpdatedAt.String(),
+				Type:       string(dbRes.Parent.Type),
+				ShareToken: derefString(dbRes.Parent.ShareToken),
+				Children:   []model.Resource{},
+				Tags:       []*model.Tag{},
+			}
+		}
+		for _, child := range dbRes.Children {
+			gqlChild, err := convertResource(&child, depth+1)
+			if err != nil {
+				// Skip children that fail to convert, but continue with the rest.
+				continue
+			}
+			children = append(children, gqlChild)
+		}
 	}
 
 	switch dbRes.Type {
 	case database.Folder:
-		gqlChildren := make([]model.Resource, 0, len(dbRes.Children))
-		for _, child := range dbRes.Children {
-			gqlChild, err := toGqlResource(&child)
-			if err != nil {
-				// Optionally log the error, but continue conversion for other children
-				continue
-			}
-			gqlChildren = append(gqlChildren, gqlChild)
-		}
 		return &model.Folder{
-			ID:         fmt.Sprint(dbRes.ID),
-			Name:       dbRes.Name,
-			IsPublic:   dbRes.IsPublic,
-			Owner:      owner,
-			CreatedAt:  dbRes.CreatedAt.String(),
-			UpdatedAt:  dbRes.UpdatedAt.String(),
-			ShareToken: shareToken,
-			Children:   gqlChildren,
-			Type:       string(dbRes.Type),
+			ID:          fmt.Sprint(dbRes.ID),
+			Name:        dbRes.Name,
+			IsPublic:    dbRes.IsPublic,
+			Owner:       owner,
+			Parent:      parent,
+			CreatedAt:   dbRes.CreatedAt.String(),
+			UpdatedAt:   dbRes.UpdatedAt.String(),
+			Permissions: permissions,
+			Type:        string(dbRes.Type),
+			ShareToken:  shareToken,
+			Children:    children,
+			Tags:        tags,
 		}, nil
 
 	case database.File:
+		storage := &model.StorageStats{}
 		sizeBytes := 0
 		mimeType := ""
 		if dbRes.PhysicalFile != nil {
 			sizeBytes = int(dbRes.PhysicalFile.SizeBytes)
 			mimeType = string(dbRes.PhysicalFile.MimeType)
+			storage = computeStorageStats(dbRes.PhysicalFile.SizeBytes, dbRes.PhysicalFile.ReferenceCount)
 		}
 
 		return &model.File{
-			ID:         fmt.Sprint(dbRes.ID),
-			Name:       dbRes.Name,
-			IsPublic:   dbRes.IsPublic,
-			Owner:      owner,
-			CreatedAt:  dbRes.CreatedAt.String(),
-			UpdatedAt:  dbRes.UpdatedAt.String(),
-			Type:       string(dbRes.Type),
-			SizeBytes:  sizeBytes,
-			MimeType:   mimeType,
-			ShareToken: shareToken,
+			ID:          fmt.Sprint(dbRes.ID),
+			Name:        dbRes.Name,
+			IsPublic:    dbRes.IsPublic,
+			Owner:       owner,
+			Parent:      parent,
+			CreatedAt:   dbRes.CreatedAt.String(),
+			UpdatedAt:   dbRes.UpdatedAt.String(),
+			Permissions: permissions,
+			Type:        string(dbRes.Type),
+			ShareToken:  shareToken,
+			SizeBytes:   sizeBytes,
+			MimeType:    mimeType,
+			Storage:     storage,
+			Tags:        tags,
 		}, nil
 
 	default:
 		return nil, fmt.Errorf("unknown resource type: %s", dbRes.Type)
 	}
 }
-func toGqlPermission(dbRes *database.Resource) (model.Resource, error) {
-	if dbRes == nil {
-		return nil, errors.New("cannot convert nil resource")
-	}
 
-	owner := &model.User{
-		ID:                       fmt.Sprint(dbRes.User.ID),
-		Username:                 dbRes.User.Username,
-		Email:                    dbRes.User.Email,
-		Role:                     dbRes.User.Role,
-		StorageUsed:              dbRes.User.StorageUsed,
-		DeduplicationStorageUsed: dbRes.User.DeduplicationStorageUsed,
+func gqlUser(u database.User) *model.User {
+	return &model.User{
+		ID:                       fmt.Sprint(u.ID),
+		Username:                 u.Username,
+		Email:                    u.Email,
+		Role:                     u.Role,
+		StorageUsed:              u.StorageUsed,
+		DeduplicationStorageUsed: u.DeduplicationStorageUsed,
 	}
+}
 
-	var shareToken string
-	if dbRes.ShareToken != nil {
-		shareToken = *dbRes.ShareToken
+func derefString(s *string) string {
+	if s == nil {
+		return ""
 	}
+	return *s
+}
 
-	switch dbRes.Type {
-	case database.Folder:
-		folder := &model.Folder{
-			ID:         fmt.Sprint(dbRes.ID),
-			Name:       dbRes.Name,
-			IsPublic:   dbRes.IsPublic,
-			Owner:      owner,
-			CreatedAt:  dbRes.CreatedAt.String(),
-			UpdatedAt:  dbRes.UpdatedAt.String(),
-			Type:       string(dbRes.Type),
-			ShareToken: shareToken,
-		}
-		return folder, nil
-	case database.File:
-		if dbRes.PhysicalFile == nil {
-			return nil, fmt.Errorf("physical file data not preloaded for resource ID %d", dbRes.ID)
-		}
-		file := &model.File{
-			ID:         fmt.Sprint(dbRes.ID),
-			Name:       dbRes.Name,
-			IsPublic:   dbRes.IsPublic,
-			Owner:      owner,
-			CreatedAt:  dbRes.CreatedAt.String(),
-			UpdatedAt:  dbRes.UpdatedAt.String(),
-			Type:       string(dbRes.Type),
-			ShareToken: shareToken,
-			SizeBytes:  int(dbRes.PhysicalFile.SizeBytes),
-			MimeType:   string(dbRes.PhysicalFile.MimeType),
-		}
-		return file, nil
-	default:
-		return nil, fmt.Errorf("unknown resource type: %s", dbRes.Type)
+// computeStorageStats attributes a fair share of the physical bytes to one
+// logical file: a file referenced N times accounts for size/N bytes on disk.
+func computeStorageStats(sizeBytes int64, referenceCount int) *model.StorageStats {
+	if referenceCount < 1 {
+		referenceCount = 1
+	}
+	original := int(sizeBytes)
+	deduped := original / referenceCount
+	saved := original - deduped
+	var pct float64
+	if original > 0 {
+		pct = float64(saved) / float64(original) * 100
+	}
+	return &model.StorageStats{
+		OriginalSizeBytes:     original,
+		DeduplicatedSizeBytes: deduped,
+		SavedBytes:            saved,
+		SavedPercentage:       pct,
 	}
 }
 func getUserIDFromContext(ctx context.Context) (uint, error) {
@@ -460,8 +495,13 @@ func (r *mutationResolver) AddTagToResource(ctx context.Context, resourceID stri
 		return nil, fmt.Errorf("invalid resource ID format")
 	}
 
+	userID, err := getUserIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	// 2. Call the service to perform the business logic
-	resource, err := r.Resolver.TagService.AddTag(uint(id), tagName)
+	resource, err := r.Resolver.TagService.AddTag(uint(id), userID, tagName)
 	if err != nil {
 		return nil, err // The service will return a descriptive error
 	}
@@ -486,8 +526,13 @@ func (r *mutationResolver) RemoveTagFromResource(ctx context.Context, resourceID
 		return nil, fmt.Errorf("invalid tag ID format")
 	}
 
+	userID, err := getUserIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	// 2. Call the service
-	resource, err := r.Resolver.TagService.RemoveTag(uint(resID), uint(tID))
+	resource, err := r.Resolver.TagService.RemoveTag(uint(resID), userID, uint(tID))
 	if err != nil {
 		return nil, err
 	}
@@ -535,7 +580,7 @@ func (r *mutationResolver) MakeResourcePublic(ctx context.Context, resourceID st
 
 	// 6. Re-fetch the resource with preloaded data to ensure the response is complete
 	var updatedResource database.Resource
-	if err := r.DB.Preload("User").Preload("PhysicalFile").Preload("Children").First(&updatedResource, resID).Error; err != nil {
+	if err := r.DB.Preload("User").Preload("PhysicalFile").Preload("Children").Preload("Children.User").Preload("Children.PhysicalFile").Preload("Tags").Preload("Permissions.User").Preload("Parent.User").First(&updatedResource, resID).Error; err != nil {
 		return nil, fmt.Errorf("failed to re-fetch updated resource: %w", err)
 	}
 
@@ -564,8 +609,16 @@ func (r *mutationResolver) RemoveResourcePublicAccess(ctx context.Context, resou
 		return nil, errors.New("access denied: only the owner can change the public status")
 	}
 
-	r.DB.Model(&resource).Update("is_public", false)
-	return toGqlResource(&resource)
+	if err := r.DB.Model(&resource).Update("is_public", false).Error; err != nil {
+		return nil, fmt.Errorf("failed to update resource public status: %w", err)
+	}
+
+	// Re-fetch with preloaded data to ensure the response is complete
+	var updatedResource database.Resource
+	if err := r.DB.Preload("User").Preload("PhysicalFile").Preload("Children").Preload("Children.User").Preload("Children.PhysicalFile").Preload("Tags").Preload("Permissions.User").Preload("Parent.User").First(&updatedResource, resID).Error; err != nil {
+		return nil, fmt.Errorf("failed to re-fetch updated resource: %w", err)
+	}
+	return toGqlResource(&updatedResource)
 }
 
 // Me is the resolver for the me field. (Unchanged)
@@ -590,12 +643,44 @@ func (r *queryResolver) Me(ctx context.Context) (*model.User, error) {
 
 // File is the resolver for the file field.
 func (r *queryResolver) File(ctx context.Context, id string) (*model.File, error) {
-	panic(fmt.Errorf("not implemented: File - file"))
+	resID, err := utils.StringToUint(id)
+	if err != nil {
+		return nil, errors.New("invalid id format")
+	}
+	dbResource, err := r.FolderService.GetResource(ctx, resID)
+	if err != nil {
+		return nil, err
+	}
+	gqlResource, err := toGqlResource(dbResource)
+	if err != nil {
+		return nil, err
+	}
+	gqlFile, ok := gqlResource.(*model.File)
+	if !ok {
+		return nil, errors.New("error: expected a file but received a different type")
+	}
+	return gqlFile, nil
 }
 
 // Folder is the resolver for the folder field.
 func (r *queryResolver) Folder(ctx context.Context, id string) (*model.Folder, error) {
-	panic(fmt.Errorf("not implemented: Folder - folder"))
+	resID, err := utils.StringToUint(id)
+	if err != nil {
+		return nil, errors.New("invalid id format")
+	}
+	dbResource, err := r.FolderService.GetResource(ctx, resID)
+	if err != nil {
+		return nil, err
+	}
+	gqlResource, err := toGqlResource(dbResource)
+	if err != nil {
+		return nil, err
+	}
+	gqlFolder, ok := gqlResource.(*model.Folder)
+	if !ok {
+		return nil, errors.New("error: expected a folder but received a different type")
+	}
+	return gqlFolder, nil
 }
 
 // ResolveShareLink is the resolver for the resolveShareLink field.
@@ -717,7 +802,7 @@ func (r *queryResolver) AllResources(ctx context.Context) ([]*model.UserResource
 	// We preload related data needed for the `toGqlResource` conversion.
 	var dbResources []database.Resource
 	const adminResourceLimit = 100 // Set a reasonable limit for the query.
-	if err := r.DB.Order("owner_id asc").Limit(adminResourceLimit).Preload("User").Preload("PhysicalFile").Find(&dbResources).Error; err != nil {
+	if err := r.DB.Order("owner_id asc").Limit(adminResourceLimit).Preload("User").Preload("PhysicalFile").Preload("Tags").Preload("Permissions.User").Find(&dbResources).Error; err != nil {
 		return nil, fmt.Errorf("failed to fetch resources: %w", err)
 	}
 

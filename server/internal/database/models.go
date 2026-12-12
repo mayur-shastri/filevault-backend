@@ -32,6 +32,10 @@ type PhysicalFile struct {
 	SizeBytes      int64  `gorm:"not null;index"`
 	MimeType       string `gorm:"size:255;not null;index"`
 	ReferenceCount int    `gorm:"default:1;not null"`
+	// AttributedUserID is the user whose deduplicated-storage counter carries
+	// this file's bytes (the first uploader). NULL for rows predating
+	// attribution, which are skipped when bytes are released.
+	AttributedUserID *uint `gorm:"index"`
 }
 
 // ResourceType defines if a resource is a file or folder.

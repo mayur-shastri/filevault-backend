@@ -71,6 +71,8 @@ func (r *searchRepository) SearchResources(filters SearchFilters, pagination Pag
 		Preload("User").
 		Preload("PhysicalFile").
 		Preload("Tags").
+		Preload("Permissions.User").
+		Preload("Parent.User").
 		Find(&resources).Error
 
 	return resources, err

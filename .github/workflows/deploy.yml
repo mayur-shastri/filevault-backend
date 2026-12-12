@@ -13,6 +13,41 @@ env:
   IMAGE: ghcr.io/mayur-shastri/filevault-backend
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Vet and test
+        # No gofmt gate: the repo predates it with CRLF endings throughout,
+        # so a gate would fail on untouched files. Revisit after a repo-wide
+        # format pass.
+        run: |
+          cd server
+          go vet ./...
+          TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' go test ./...
+        env:
+          CGO_ENABLED: "0"
+
   build:
     runs-on: ubuntu-latest
     steps:
@@ -35,7 +70,7 @@ jobs:
             ${{ env.IMAGE }}:${{ github.sha }}
 
   deploy:
-    needs: build
+    needs: [build, test]
     runs-on: ubuntu-latest
     steps:
       - name: Deploy API on VPS

@@ -13,6 +13,8 @@ type Repository interface {
 	GetUserByEmail(email string) (*database.User, error)
 	IncrementStorageUsed(db *gorm.DB, userID uint, size int64) error
 	IncrementBothStorageTypes(db *gorm.DB, userID uint, size int64) error
+	DecrementStorageUsed(db *gorm.DB, userID uint, size int64) error
+	DecrementDedupStorageUsed(db *gorm.DB, userID uint, size int64) error
 }
 
 type repository struct {
@@ -58,4 +60,19 @@ func (r *repository) IncrementBothStorageTypes(db *gorm.DB, userID uint, size in
 		"storage_used":               gorm.Expr("storage_used + ?", size),
 		"deduplication_storage_used": gorm.Expr("deduplication_storage_used + ?", size),
 	}).Error
+}
+
+// DecrementStorageUsed releases logical bytes when a file resource is deleted.
+func (r *repository) DecrementStorageUsed(db *gorm.DB, userID uint, size int64) error {
+	return db.Model(&database.User{}).Where("id = ?", userID).UpdateColumn(
+		"storage_used", gorm.Expr("storage_used - ?", size),
+	).Error
+}
+
+// DecrementDedupStorageUsed releases physical bytes when a delete frees the
+// underlying deduplicated file.
+func (r *repository) DecrementDedupStorageUsed(db *gorm.DB, userID uint, size int64) error {
+	return db.Model(&database.User{}).Where("id = ?", userID).UpdateColumn(
+		"deduplication_storage_used", gorm.Expr("deduplication_storage_used - ?", size),
+	).Error
 }
