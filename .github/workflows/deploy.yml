@@ -52,5 +52,20 @@ jobs:
             docker compose ps api
 
       - name: Health check
-        run: |
-          curl -sf --retry 6 --retry-delay 10 "http://${{ secrets.VPS_HOST }}/healthz"
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            cd /opt/filevault
+            for i in $(seq 1 12); do
+              if docker compose exec -T api wget -q -O /dev/null http://localhost:4007/healthz; then
+                echo "API healthy"
+                exit 0
+              fi
+              sleep 5
+            done
+            echo "API did not become healthy"
+            docker compose logs api | tail -30
+            exit 1
