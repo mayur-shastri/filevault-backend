@@ -32,7 +32,11 @@ import (
 const defaultPort = "4007"
 
 func createRateLimiter() func(http.Handler) http.Handler {
-	lmt := tollbooth.NewLimiter(2, &limiter.ExpirableOptions{DefaultExpirationTTL: time.Hour})
+	// 10 req/s with burst headroom for GraphQL pages that fire several
+	// queries at once. tollbooth keys by X-Forwarded-For first, so each
+	// client behind the reverse proxy gets its own bucket.
+	lmt := tollbooth.NewLimiter(10, &limiter.ExpirableOptions{DefaultExpirationTTL: time.Hour})
+	lmt.SetBurst(20)
 
 	lmt.SetMessage("You have reached the maximum request limit.")
 	lmt.SetStatusCode(http.StatusTooManyRequests)
@@ -63,7 +67,7 @@ func main() {
 	db := database.Connect()
 
 	// 2. Run Migrations
-	// database.Migrate(db)
+	database.Migrate(db)
 
 	storagePath := os.Getenv("FILEVAULT_STORAGE_PATH")
 	if storagePath == "" {
@@ -117,16 +121,24 @@ func main() {
 
 	router.Use(createRateLimiter())
 
+	// Unauthenticated liveness probe for the orchestrator and CI.
+	router.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
 	srv := handler.NewDefaultServer(generated.NewExecutableSchema(generated.Config{Resolvers: resolver}))
 	authedSrv := middleware.AuthMiddleware(srv)
 
-	router.Handle("/", playground.Handler("GraphQL playground", "/query"))
+	// Playground lives off-root so the reverse proxy can serve the SPA at /.
+	router.Handle("/playground", playground.Handler("GraphQL playground", "/query"))
 	router.Handle("/query", authedSrv)
 
 	router.Get("/download/{resourceID}", func(w http.ResponseWriter, r *http.Request) {
 		middleware.AuthMiddleware(file.DownloadFileHandler(db, permissionRepo)).ServeHTTP(w, r)
 	})
 
-	log.Printf("connect to http://localhost:%s/ for GraphQL playground", port)
+	log.Printf("connect to http://localhost:%s/playground for GraphQL playground", port)
 	log.Fatal(http.ListenAndServe(":"+port, router))
 }

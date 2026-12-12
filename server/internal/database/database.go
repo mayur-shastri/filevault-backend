@@ -2,12 +2,19 @@
 package database
 
 import (
+	_ "embed"
 	"log"
 	"os"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+// triggersSQL holds the closure-table triggers. It is idempotent, so running
+// Migrate on every deploy is safe.
+
+//go:embed triggers.sql
+var triggersSQL string
 
 // Connect establishes a connection to the database and returns the connection object.
 func Connect() *gorm.DB {
@@ -34,9 +41,16 @@ func Migrate(db *gorm.DB) {
 		&Resource{},
 		&Permission{},
 		&ResourceAncestor{},
+		&Tag{},
 	)
 	if err != nil {
 		log.Fatal("Failed to migrate database: ", err)
 	}
+
+	log.Println("Applying resource hierarchy triggers...")
+	if err := db.Exec(triggersSQL).Error; err != nil {
+		log.Fatal("Failed to apply database triggers: ", err)
+	}
+
 	log.Println("✅ Database migrations successful!")
 }

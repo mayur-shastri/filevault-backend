@@ -1,0 +1,6 @@
+.git
+.github
+deploy
+server/uploads
+server/testuploads
+**/*.env

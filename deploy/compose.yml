@@ -1,0 +1,55 @@
+# FileVault production stack. Versioned reference; the live copy runs at
+# /opt/filevault/compose.yml on the VPS with a server-side .env (see
+# .env.example). Images are published by each repo's deploy workflow.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - app
+
+  api:
+    image: ghcr.io/mayur-shastri/filevault-backend:main
+    restart: unless-stopped
+    depends_on:
+      - db
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?sslmode=disable
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+      FILEVAULT_STORAGE_PATH: /data/uploads
+      PORT: "4007"
+    volumes:
+      - uploads:/data/uploads
+    networks:
+      - app
+
+  web:
+    image: ghcr.io/mayur-shastri/filevault-frontend:main
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - app
+
+networks:
+  app: {}
+
+volumes:
+  pgdata: {}
+  uploads: {}
+  caddy-data: {}
+  caddy-config: {}
